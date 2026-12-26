@@ -10,15 +10,18 @@ type Key = (String, Option<(u32, i64)>);
 
 pub struct List { pub sort: usize, pub down: bool, pub find: String, groups: Vec<Group>, rows: Vec<Row>, open: HashSet<String>, sel: Option<Key>, busy: bool }
 
+const SERVICES: &str = "Windows services";
+
 /// Processes of the same program become one line, like the tabs of a browser.
 pub fn group(procs: &[Proc], find: &str) -> Vec<Group> {
     let (mut out, mut at): (Vec<Group>, HashMap<String, usize>) = (vec![], HashMap::new());
     for (i, p) in procs.iter().enumerate() {
         let service = p.name.eq_ignore_ascii_case("svchost.exe");
-        if !find.is_empty() && !p.title.to_lowercase().contains(find) && !p.name.to_lowercase().contains(find) && p.pid.to_string() != find { continue; }
+        let shown = if service { SERVICES } else { &p.title };
+        if !find.is_empty() && ![shown, &p.title, &p.name].iter().any(|s| s.to_lowercase().contains(find)) && !p.pid.to_string().starts_with(find) { continue; }
         let key = if p.path.is_empty() || service { p.name.to_lowercase() } else { p.path.to_lowercase() };
         let n = *at.entry(key.clone()).or_insert_with(|| {
-            out.push(Group { key, title: if service { "Windows services".into() } else { p.title.clone() }, path: p.path.clone(), kind: p.kind, cpu: 0.0, mem: 0, io: 0.0, gpu: 0.0, threads: 0, members: vec![] });
+            out.push(Group { key, title: if service { SERVICES.into() } else { p.title.clone() }, path: p.path.clone(), kind: p.kind, cpu: 0.0, mem: 0, io: 0.0, gpu: 0.0, threads: 0, members: vec![] });
             out.len() - 1
         });
         let g = &mut out[n];
@@ -304,6 +307,7 @@ pub unsafe fn notify(l: isize) -> isize {
                 let mut last = RECT::default();
                 r.t = if count > 0 && SendMessageW(n.from, 0x100E, count as usize - 1, &mut last as *mut RECT as isize) != 0 { last.b } else { px(32) };
                 if r.t < r.b { fill(d.dc, &r, a.theme.back); }
+                if procs && count == 0 && !a.list.find.is_empty() { text(d.dc, "Nothing running matches your search.", RECT { l: px(24), t: px(44), r: r.r, b: px(74) }, a.font, a.theme.dim, LEFT); }
             }
         }
         -177 => { // the text of a cell, also what screen readers get
@@ -352,5 +356,9 @@ mod tests {
         assert_eq!(&*l.groups[0].title, "Alpha");
         l.find = "4".into(); l.arrange(&all);
         assert_eq!(&*l.groups[0].title, "Zed"); assert_eq!(l.groups.len(), 1);
+        // What is on screen can be found, and a PID while it is still being typed.
+        let mut service = p(5120, "Host Process", "", Kind::Windows, 0.0, 1);
+        service.name = "svchost.exe".into();
+        for (find, hits) in [("windows serv", 1), ("svchost", 1), ("51", 1), ("12", 0)] { assert_eq!(group(&[service.clone()], find).len(), hits, "{find}"); }
     }
 }

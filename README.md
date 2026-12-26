@@ -45,7 +45,7 @@ Prefer not to install? Download `TaskDesk.exe` and run it from any folder. It ca
 ## Replace Windows Task Manager
 
 Tick **Open Task Desk instead of Windows Task Manager** during setup, or turn on the switch in Task Desk under **Settings**.
-Turn the same switch off to undo it.
+Windows Task Manager is closed if it is open. Turn the same switch off to undo it.
 
 This uses a setting that is part of Windows (`Image File Execution Options`). `taskmgr.exe` itself is not changed. Some antivirus
 programs warn about this setting because malware uses it too.

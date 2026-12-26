@@ -16,7 +16,7 @@ pub struct App {
     pub h: H, pub theme: Theme, pub dpi: i32, pub page: usize, pub snap: Snapshot,
     pub search: H, pub procs: H, pub starts: H, pub graphs: H, act: H, new: H, nav: [H; 4], opts: [H; 3],
     pub font: H, pub bold: H, pub title: H, pub big: H, pub small: H, glyph: H, card: H,
-    pub list: list::List, pub startup: Vec<startup::Entry>, pub tracks: graphs::Graphs, on_top: bool, keys: bool, hot: H,
+    pub list: list::List, pub startup: Vec<startup::Entry>, pub tracks: graphs::Graphs, on_top: bool, keys: bool, hot: H, last: H,
 }
 
 static APP: AtomicIsize = AtomicIsize::new(0);
@@ -39,6 +39,8 @@ fn main() {
         if has("--replace") || has("--restore") {
             let r = if has("--replace") { replace::turn_on() } else { replace::turn_off() };
             if let Err(e) = &r { say(0, e); }
+            // If it does not close, the switch still works from the next time on.
+            if r.is_ok() && has("--replace") { replace::close_windows_one(); }
             std::process::exit(r.is_err() as i32);
         }
         // Stay usable while the PC is struggling: that is when people open this.
@@ -78,7 +80,7 @@ unsafe fn run(page: Option<usize>) {
     let a = Box::leak(Box::new(App {
         h: 0, theme, dpi: GetDpiForSystem() as i32, page: page.or(num("Page").map(|p| p as usize)).filter(|p| *p < 4).unwrap_or(0), snap: Snapshot::default(),
         search: 0, procs: 0, starts: 0, graphs: 0, act: 0, new: 0, nav: [0; 4], opts: [0; 3], font: 0, bold: 0, title: 0, big: 0, small: 0, glyph: 0, card: 0,
-        list: list::List::new(num("Sort").unwrap_or(0) as usize, num("Down").unwrap_or(0) != 0), startup: vec![], tracks: Default::default(), on_top: num("OnTop") == Some(1), keys: false, hot: 0,
+        list: list::List::new(num("Sort").unwrap_or(0) as usize, num("Down").unwrap_or(0) != 0), startup: vec![], tracks: Default::default(), on_top: num("OnTop") == Some(1), keys: false, hot: 0, last: 0,
     }));
     APP.store(a as *mut App as isize, Relaxed);
     let h = CreateWindowExW(0, wide("TaskDesk").as_ptr(), wide("Task Desk").as_ptr(), 0x02CF_0000, -0x8000_0000, 0, px(1040), px(700), 0, 0, inst, null_mut());
@@ -144,13 +146,29 @@ unsafe fn shortcut(k: i32) -> bool {
         0x31..=0x34 if ctrl => open_page(k as usize - 0x31),
         0x74 => { if a.page == 2 { load_startup(); } measure_now(); }
         0x1B if GetFocus() == a.search => { SetWindowTextW(a.search, wide("").as_ptr()); SetFocus(a.procs); }
-        0x28 if GetFocus() == a.search => { SetFocus(a.procs); a.list.select_first(); }
+        8 if ctrl && GetFocus() == a.search => erase_word(a.search),
+        0x0D | 0x28 if GetFocus() == a.search => { SetFocus(a.procs); a.list.select_first(); }
         0x2E if GetFocus() == a.procs => end_task(),
         0x0D if GetFocus() == a.procs => a.list.toggle(None),
         0x25 | 0x27 if GetFocus() == a.procs => a.list.toggle(Some(k == 0x27)),
         _ => return false,
     }
     true
+}
+
+/// Ctrl+Backspace. A plain text box would add an invisible character instead.
+unsafe fn erase_word(h: H) {
+    let (mut b, mut from, mut to) = ([0u16; 128], 0u32, 0u32);
+    let n = GetWindowTextW(h, b.as_mut_ptr(), 128) as usize;
+    SendMessageW(h, 0xB0, &mut from as *mut u32 as usize, &mut to as *mut u32 as isize);
+    if from == to { SendMessageW(h, 0xB1, word_start(&b[..n], to as usize), to as isize); }
+    SendMessageW(h, 0xC2, 1, wide("").as_ptr() as isize);
+}
+fn word_start(t: &[u16], end: usize) -> usize {
+    let mut i = end.min(t.len());
+    while i > 0 && t[i - 1] == 32 { i -= 1; }
+    while i > 0 && t[i - 1] != 32 { i -= 1; }
+    i
 }
 
 unsafe fn control(class: &str, name: &str, style: u32, id: usize) -> H {
@@ -164,6 +182,7 @@ unsafe fn create(h: H) {
     for (i, p) in PAGES.iter().enumerate() { a.nav[i] = control("BUTTON", p.0, 0x5001_000B, NAV + i); }
     a.search = control("EDIT", "", 0x4001_0080, SEARCH);
     SendMessageW(a.search, 0x1501, 1, wide("Search by name or PID").as_ptr() as isize);
+    SendMessageW(a.search, 0xC5, 100, 0); // the longest text
     a.act = control("BUTTON", "End task", 0x4001_000B, ACT);
     a.new = control("BUTTON", "Run new task", 0x4001_000B, NEW);
     a.procs = list::create(h, PROCS, &list::COLUMNS);
@@ -224,6 +243,9 @@ fn searching() -> RECT {
     unsafe { ClientToScreen(app().h, &mut o); }
     RECT { l: r.l - o.x - px(12), t: px(14), r: r.r - o.x + px(12), b: px(48) }
 }
+
+/// Whether a point of the window is on the search box, of which the text box is only the middle.
+fn on_search(p: POINT) -> bool { let r = searching(); app().page == 0 && p.x >= r.l && p.x < r.r && p.y >= r.t && p.y < r.b }
 
 unsafe fn open_page(p: usize) {
     let a = app();
@@ -477,7 +499,14 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
             0
         }
         0x7B => { menu(w as H, POINT { x: l as i16 as i32, y: (l >> 16) as i16 as i32 }); 0 }
+        0x201 => { if on_search(POINT { x: l as i16 as i32, y: (l >> 16) as i16 as i32 }) { SetFocus(a.search); } 0 }
         0x20 => {
+            let (mut p, mut o) = (POINT::default(), POINT::default());
+            GetCursorPos(&mut p); ClientToScreen(h, &mut o);
+            if w as H == h && l & 0xFFFF == 1 && on_search(POINT { x: p.x - o.x, y: p.y - o.y }) {
+                if let Some(f) = late!("user32.dll", SetCursor(H) -> H) { f(LoadCursorW(0, 32513)); }
+                return 1;
+            }
             // Highlights the button under the mouse.
             let over = w as H;
             let hot = if a.nav.contains(&over) || a.opts.contains(&over) || over == a.act || over == a.new { over } else { 0 };
@@ -490,10 +519,20 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
             if a.hot == 0 || p.x < r.l || p.x >= r.r || p.y < r.t || p.y >= r.b { let old = a.hot; a.hot = 0; InvalidateRect(old, null(), 0); if let Some(f) = late!("user32.dll", KillTimer(H, usize) -> i32) { f(h, 1); } }
             0
         }
-        7 => { SetFocus([a.procs, a.graphs, a.starts, a.opts[0]][a.page]); 0 }
+        // Coming back from another window, the cursor is where it was.
+        6 => { if w & 0xFFFF == 0 { a.last = GetFocus(); } DefWindowProcW(h, m, w, l) }
+        7 => { SetFocus(if a.last != 0 && a.last != h && IsWindowVisible(a.last) != 0 { a.last } else { [a.procs, a.graphs, a.starts, a.opts[0]][a.page] }); 0 }
         0x1A => { colours(); 0 }
         0x2E0 => { a.dpi = (w & 0xFFFF) as i32; fonts(); let r = &*(l as *const RECT); SetWindowPos(h, 0, r.l, r.t, r.r - r.l, r.b - r.t, 0x14); layout(); 0 }
         2 => { save(); PostQuitMessage(0); 0 }
         _ => DefWindowProcW(h, m, w, l),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test] fn ctrl_backspace_takes_one_word() {
+        let t: Vec<u16> = "brave browser  ".encode_utf16().collect();
+        assert_eq!([15, 13, 8, 6, 3, 0].map(|e| super::word_start(&t, e)), [6, 6, 6, 0, 0, 0]);
     }
 }

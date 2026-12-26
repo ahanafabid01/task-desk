@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1
+
+- Search: the whole box can be clicked, not only its middle.
+- Search: finds "Windows services", and a PID while you are still typing it. Says so when nothing matches.
+- Search: Ctrl+Backspace removes a word, Enter goes to the first result, and the cursor stays in the box when you switch windows.
+- Windows Task Manager is closed when Task Desk takes its place. Before, one that was already open stayed open.
+
 ## 1.0.0
 
 First version.

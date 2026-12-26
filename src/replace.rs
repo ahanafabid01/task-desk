@@ -19,6 +19,20 @@ pub enum State { Off, On, Other(String) }
 pub fn state() -> State { program_files().map_or(State::Off, |p| state_at(HKLM, HOOK, &p)) }
 pub fn turn_on() -> Result<(), String> { on_at(HKLM, HOOK, &program_files().ok_or("Program Files was not found.")?, &std::env::current_exe().map_err(|e| e.to_string())?) }
 pub fn turn_off() -> Result<(), String> { off_at(HKLM, HOOK, &program_files().ok_or("Program Files was not found.")?) }
+/// Closes Windows Task Manager if it is open: it would otherwise stay until the user closes it, perhaps hidden next to the clock.
+/// Needs the administrator rights that turning the switch on needs too. False if it is still there after two seconds.
+pub fn close_windows_one() -> bool { close_all("TaskManagerWindow") }
+fn close_all(class: &str) -> bool {
+    let class = wide(class);
+    for _ in 0..40 {
+        let h = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+        if h == 0 { return true; }
+        unsafe { PostMessageW(h, 0x10, 0, 0); }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}
+
 /// Whether this copy may take Task Manager's place.
 pub fn installed() -> bool { matches!((program_files(), std::env::current_exe()), (Some(p), Ok(me)) if ours(&p, &me)) }
 
@@ -53,6 +67,25 @@ fn off_at(root: H, hook: &str, files: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn closes_an_open_window() {
+        const CLASS: &str = "TaskDeskCloseTest";
+        assert!(close_all(CLASS));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = std::thread::spawn(move || unsafe {
+            unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize { if m == 2 { PostQuitMessage(0); } DefWindowProcW(h, m, w, l) }
+            let name = wide(CLASS);
+            let c = WNDCLASS { style: 0, wndproc: proc, cls: 0, wnd: 0, inst: 0, icon: 0, cursor: 0, back: 0, menu: std::ptr::null(), name: name.as_ptr() };
+            RegisterClassW(&c);
+            // Never shown, like Task Manager when it is hidden next to the clock.
+            let h = CreateWindowExW(0, name.as_ptr(), name.as_ptr(), 0, 0, 0, 9, 9, 0, 0, 0, std::ptr::null_mut());
+            tx.send(h).unwrap();
+            let mut m = std::mem::zeroed();
+            while GetMessageW(&mut m, 0, 0, 0) > 0 { DispatchMessageW(&m); }
+        });
+        assert!(rx.recv().unwrap() != 0);
+        assert!(close_all(CLASS));
+        t.join().unwrap();
+    }
     #[test] fn on_and_off_leave_nothing_behind() {
         let (hook, files, me) = (r"Software\TaskDeskReplaceTest\taskmgr.exe", Path::new(r"C:\Program Files"), Path::new(r"C:\Program Files\Task Desk\TaskDesk.exe"));
         assert_eq!(state_at(HKCU, hook, files), State::Off);
