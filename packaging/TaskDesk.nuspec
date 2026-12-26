@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+  <metadata>
+    <id>TaskDesk</id>
+    <version>$version$</version>
+    <authors>ahanafabid01</authors>
+    <description>Task Desk, a fast, native task manager for Windows that can take the place of the built-in one. The installer and the portable app are in the tools folder.</description>
+    <readme>README.md</readme>
+    <projectUrl>https://github.com/ahanafabid01/task-desk</projectUrl>
+    <repository type="git" url="https://github.com/ahanafabid01/task-desk.git" />
+    <tags>windows task-manager process-monitor rust</tags>
+  </metadata>
+  <files>
+    <file src="..\TaskDeskSetup.exe" target="tools" />
+    <file src="..\TaskDesk.exe" target="tools" />
+    <file src="..\README.md" target="" />
+  </files>
+</package>

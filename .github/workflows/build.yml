@@ -1,0 +1,68 @@
+name: Build
+
+# Every push is built and checked. A version tag such as v1.0.0 also publishes the release and the package.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Get Rust and Inno Setup
+        run: |
+          rustup toolchain install 1.101.0-x86_64-pc-windows-gnu --profile minimal --no-self-update
+          rustup default 1.101.0-x86_64-pc-windows-gnu
+          $setup = "$env:RUNNER_TEMP\innosetup.exe"
+          Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne '8A5A6711C3766A6E5FB74F280BA0E3551E719CE94538D901FDBD1F8F9920B3F0') { throw 'Inno Setup does not match its checksum' }
+          Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER /PORTABLE=1 /NOICONS /DIR=$env:RUNNER_TEMP\InnoSetup" -Wait
+          "ISCC=$env:RUNNER_TEMP\InnoSetup\ISCC.exe" >> $env:GITHUB_ENV
+      - run: .\build.cmd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TaskDesk
+          path: '*.exe'
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: TaskDesk
+      - name: Check version and write release notes
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $built = (Get-Item TaskDesk.exe).VersionInfo.FileVersion
+          if ($built.Trim() -ne $version) { throw "Tag $version does not match the app, which is $built" }
+          $notes = [regex]::Match((Get-Content CHANGELOG.md -Raw), "(?ms)^## $([regex]::Escape($version))\s*(.+?)(?=^## |\z)").Groups[1].Value.Trim()
+          if (!$notes) { throw "CHANGELOG.md has no section for $version" }
+          $sums = Get-FileHash TaskDeskSetup.exe, TaskDesk.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" }
+          $sums | Set-Content SHA256SUMS.txt
+          @("## What's new", '', $notes, '', '## Downloads', '',
+            '- **TaskDeskSetup.exe**: the installer, recommended', '- **TaskDesk.exe**: portable, runs without installing, but cannot replace Task Manager', '',
+            'The files are not code-signed, so Windows may ask you to confirm: choose **More info**, then **Run anyway**.', '',
+            '**SHA-256**', '```') + $sums + '```' | Set-Content notes.md
+          "VERSION=$version" >> $env:GITHUB_ENV
+      - name: Publish the package
+        run: |
+          nuget pack packaging\TaskDesk.nuspec -Version $env:VERSION -OutputDirectory build -NoDefaultExcludes
+          if ($LASTEXITCODE) { exit 1 }
+          dotnet nuget push "build\TaskDesk.$env:VERSION.nupkg" --source "https://nuget.pkg.github.com/$env:GITHUB_REPOSITORY_OWNER/index.json" --api-key $env:GH_TOKEN --skip-duplicate
+      - name: Publish the release
+        run: gh release create $env:GITHUB_REF_NAME TaskDeskSetup.exe TaskDesk.exe SHA256SUMS.txt --title "Task Desk $env:VERSION" --notes-file notes.md --verify-tag
